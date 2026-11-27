@@ -104,15 +104,57 @@ en la clasificación automática.
 
 ## 6. Fase 4 — Hardening
 
-Pendiente de completar:
+**Medida aplicada:** directiva de bloqueo de cuenta (Account Lockout Policy)
+tras 5 intentos fallidos, aplicada a CLIENT01 mediante una GPO propia:
 
-- [ ] Política de bloqueo de cuenta tras N intentos fallidos en CLIENT01
-      (actualmente no bloquea, lo que permitió repetir el ataque sin límite).
-- [ ] Regla de correlación en Wazuh para detectar varios fallos de login
-      desde el mismo origen en poco tiempo (patrón de fuerza bruta real),
-      en vez de depender solo de la regla de fallo individual.
-- [ ] Revisar si es necesario mantener SMB (puerto 445) abierto hacia
-      CLIENT01 desde toda la red interna, o restringirlo.
+1. Se creó la unidad organizativa `OU=Equipos` y se movió el objeto de
+   equipo `CLIENT01` dentro de ella (las directivas de cuenta en una GPO
+   enlazada a una OU solo afectan a las **cuentas locales** de los equipos
+   de esa OU — no a las cuentas de dominio, que siempre siguen la directiva
+   de dominio predeterminada).
+2. Se creó la GPO `Hardening - Bloqueo de cuenta`, enlazada a `OU=Equipos`:
+
+   ```powershell
+   New-ADOrganizationalUnit -Name "Equipos" -Path "DC=empresa,DC=local"
+   $equipo = Get-ADComputer -Identity "CLIENT01"
+   Move-ADObject -Identity $equipo.DistinguishedName -TargetPath "OU=Equipos,DC=empresa,DC=local"
+   New-GPO -Name "Hardening - Bloqueo de cuenta" | New-GPLink -Target "OU=Equipos,DC=empresa,DC=local"
+   ```
+
+   Dentro de la GPO (`Configuración del equipo → Directivas → Configuración
+   de Windows → Configuración de seguridad → Directivas de cuenta →
+   Directiva de bloqueo de cuentas`): **umbral de 5 intentos no válidos**,
+   con los valores por defecto de Windows para duración del bloqueo y
+   restablecimiento del contador (30 minutos).
+
+**Repetición del ataque tras el hardening:** se relanzó el mismo ataque de
+fuerza bruta (`netexec`) contra la cuenta `labtest`, con un diccionario
+donde la contraseña correcta estaba en la última posición.
+
+**Resultado:** la cuenta se bloqueó antes de llegar a la contraseña
+correcta. El ataque, que antes del hardening terminaba con un acceso
+válido, ahora termina en bloqueo sin que el atacante llegue a entrar.
+
+![Ataque bloqueado tras el hardening](capturas/07-ataque-bloqueado.png)
+![Cuenta bloqueada confirmada en CLIENT01](capturas/08-cuenta-bloqueada-net-user.png)
+
+**Detección del bloqueo en Wazuh:** el propio bloqueo generó una alerta de
+gravedad bastante más alta que un fallo de login individual, sin necesidad
+de crear ninguna regla personalizada:
+
+| Evento | Regla Wazuh | Nivel | MITRE ATT&CK |
+|---|---|---|---|
+| Fallo de autenticación individual (antes del hardening) | 60122 — *Logon Failure* | 5 | T1531 |
+| **Cuenta bloqueada tras varios fallos (después del hardening)** | **60115 — *User account locked out (multiple login errors)*** | **9** | T1110 — Brute Force |
+
+![Alerta de Wazuh por bloqueo de cuenta (regla 60115, nivel 9)](capturas/09-wazuh-regla-60115.png)
+
+**Conclusión:** la combinación de ambas medidas (bloqueo de cuenta +
+detección) es más efectiva que cualquiera de las dos por separado. El
+bloqueo detiene el ataque en curso; la alerta de nivel 9 asegura que,
+aunque la detección automática de "varios fallos" no existiera como regla
+explícita, el propio efecto del hardening (el bloqueo) ya genera una señal
+clara y de prioridad alta para un analista SOC.
 
 ## 7. Problemas encontrados y soluciones
 
@@ -137,11 +179,22 @@ Pendiente de completar:
 - Problemas de red "tontos" (DNS, firewall, adaptador de VM) consumen tanto
   tiempo como la parte "interesante" del ejercicio, y documentarlos tiene
   tanto valor para un CV como el ataque en sí.
+- Las directivas de cuenta (contraseñas, bloqueo) en una GPO enlazada a una
+  OU solo afectan a las cuentas **locales** de los equipos de esa OU; las
+  cuentas de dominio siempre obedecen a la directiva de dominio
+  predeterminada (`Default Domain Policy`), se quiera o no.
+- A veces el hardening no necesita una detección nueva: basta con que la
+  medida preventiva (el bloqueo) dispare, sin más esfuerzo, una regla ya
+  existente del SIEM con mayor gravedad que la original.
 
 ## 9. Próximos pasos
 
-- Añadir una regla de correlación personalizada en Wazuh para fuerza bruta.
-- Aplicar las medidas de hardening de la Fase 4 y repetir el ataque para
-  comprobar que ahora se bloquea/detecta mejor.
-- Documentar un segundo escenario de ataque (por ejemplo, Kerberoasting o
-  enumeración de usuarios del dominio) con el mismo formato.
+- [x] Política de bloqueo de cuenta tras varios intentos fallidos (Fase 4).
+- [x] Repetir el ataque tras el hardening y confirmar la mejora en Wazuh.
+- [ ] Añadir una regla de correlación personalizada en Wazuh para fuerza
+      bruta (no fue necesaria para este escenario, pero quedaría bien para
+      detectar el patrón en agentes sin política de bloqueo).
+- [ ] Revisar si es necesario mantener SMB (puerto 445) abierto hacia
+      CLIENT01 desde toda la red interna, o restringirlo.
+- [ ] Documentar un segundo escenario de ataque (por ejemplo, Kerberoasting
+      o enumeración de usuarios del dominio) con el mismo formato.
